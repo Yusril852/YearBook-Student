@@ -1724,7 +1724,7 @@ function tarikDariKoleksiProfil(){
         (function(noSiswa, rawFoto){
           fotoPromises.push(
             recompressDataUrl(rawFoto, 360, 0.65).then(function(smallUrl){
-              STATE.foto[noSiswa] = smallUrl;
+              setSiswaSlide(noSiswa, 1, smallUrl); /* foto isian murid masuk Slide 2, Slide 1 untuk foto formal */
             })
           );
         })(r.no, r.foto);
@@ -1893,7 +1893,7 @@ function impor(file){
         (function(noSiswa, rawFoto){
           fotoPromises.push(
             recompressDataUrl(rawFoto, 360, 0.65).then(function(smallUrl){
-              STATE.foto[noSiswa] = smallUrl;
+              setSiswaSlide(noSiswa, 1, smallUrl); /* foto isian murid masuk Slide 2, Slide 1 untuk foto formal */
             })
           );
         })(x.no, x.foto);
@@ -1903,6 +1903,68 @@ function impor(file){
       return simpanDatabase("Berhasil mengimpor & menyimpan "+list.length+" murid ("+fotoPromises.length+" foto) ke database.", "all");
     });
   }).catch(function(e){setStat(e.message||"Gagal membaca file.",true);});
+}
+
+/* Geser foto Slide 1 ke Slide 2, supaya Slide 1 kosong untuk foto formal.
+   Aturan aman: tidak ada foto yang hilang.
+   - Slide 2 kosong: Slide 1 pindah ke Slide 2.
+   - Slide 2 terisi, Slide 3 kosong: Slide 2 pindah ke Slide 3, Slide 1 pindah ke Slide 2.
+   - Slide 2 dan 3 sama-sama terisi: murid itu dilewati dan dilaporkan. */
+function rencanaGeserSlide(){
+  var pindah = [], lewati = [];
+  for(var no = 1; no <= 32; no++){
+    var s = getSiswaSlides(no);
+    if(!s[0]) continue;
+    if(s[1] && s[2]) lewati.push(no);
+    else pindah.push(no);
+  }
+  return {pindah: pindah, lewati: lewati};
+}
+
+function terapkanGeserSlide(rencana){
+  rencana.pindah.forEach(function(no){
+    var s = getSiswaSlides(no);
+    if(s[1]) setSiswaSlide(no, 2, s[1]);
+    setSiswaSlide(no, 1, s[0]);
+    setSiswaSlide(no, 0, null);
+  });
+}
+
+function daftarNoSiswa(arr){
+  return arr.map(function(n){ return p2(n); }).join(", ");
+}
+
+function geserFotoSlide1(){
+  var rencana = rencanaGeserSlide();
+  if(!rencana.pindah.length){
+    setStat(rencana.lewati.length
+      ? "Tidak ada yang digeser. Slide 2 dan Slide 3 sudah terisi untuk No. " + daftarNoSiswa(rencana.lewati) + "."
+      : "Tidak ada foto di Slide 1 yang perlu digeser.");
+    return Promise.resolve();
+  }
+  var cadangan = JSON.stringify({foto: STATE.foto, fotoExtra: STATE.fotoExtra});
+  terapkanGeserSlide(rencana);
+  bangunSiswa(); render(); renderKg();
+  if(!pg.hidden) renderSlideSiswa();
+  var info = rencana.pindah.length + " foto digeser ke Slide 2. Slide 1 kosong dan siap diisi foto formal."
+    + (rencana.lewati.length ? " Dilewati karena Slide 2 dan 3 sudah terisi: No. " + daftarNoSiswa(rencana.lewati) + "." : "");
+  if(!db || IS_FINAL_EXPORT){ setStat(info); return Promise.resolve(); }
+
+  setStat("Menyimpan ke Cloud Firestore...");
+  var col = db.collection("pengaturan");
+  var ts = firebase.firestore.FieldValue.serverTimestamp();
+  /* Simpan Slide 2 dan 3 dulu. Slide 1 baru dikosongkan setelah itu berhasil, supaya foto tidak hilang jika gagal. */
+  return col.doc("foto_siswa_extra").set({fotoExtra: STATE.fotoExtra || {}, updatedAt: ts}).then(function(){
+    return col.doc("foto_siswa").set({foto: STATE.foto || {}, updatedAt: ts});
+  }).then(function(){
+    setStat(info);
+  }).catch(function(e){
+    var c = JSON.parse(cadangan);
+    STATE.foto = c.foto; STATE.fotoExtra = c.fotoExtra;
+    bangunSiswa(); render(); renderKg();
+    if(!pg.hidden) renderSlideSiswa();
+    setStat("Gagal menyimpan, foto dikembalikan ke posisi semula (" + (e && e.code ? e.code : "error") + "). Muat ulang halaman lalu cek hasilnya.", true);
+  });
 }
 
 function eksporHtmlMandiri(){
@@ -1939,11 +2001,12 @@ function pengelola(){
   if(IS_FINAL_EXPORT)return;
   var bar=document.getElementById("edbar");
   bar.innerHTML='<div class="ed"><div class="ed-title"><span>Alat Pengelola (Tersinkron Cloud Firestore)</span></div>'
-    +'<p>1. Klik <b>Tarik dari database profil</b> untuk mengambil biodata & foto terbaru yang sudah diisi murid.<br>2. Klik kartu siswa mana pun untuk mengunggah hingga <b>3 foto (3 slide)</b> per siswa (format <b>PNG, JPG, JPEG</b>).<br>3. Klik <b>Unduh HTML final</b> untuk menghasilkan file buku tahunan mandiri tanpa panel editor.</p>'
+    +'<p>1. Klik <b>Tarik dari database profil</b> untuk mengambil biodata & foto terbaru yang sudah diisi murid.<br>2. Klik kartu siswa mana pun untuk mengunggah hingga <b>3 foto (3 slide)</b> per siswa (format <b>PNG, JPG, JPEG</b>). Foto isian murid masuk ke <b>Slide 2</b>. <b>Slide 1</b> disiapkan untuk foto formal (tombol <b>Unggah foto siswa</b> mengisi Slide 1 sesuai nomor absen di nama file).<br>3. Klik <b>Unduh HTML final</b> untuk menghasilkan file buku tahunan mandiri tanpa panel editor.</p>'
     +'<div class="row">'
     +'<button type="button" class="btn main" id="syncDbBtn">Tarik dari database profil</button>'
     +'<button type="button" class="btn" id="impBtn">Impor file (.json)</button>'
     +'<button type="button" class="btn" id="bulkBtn">Unggah foto siswa</button>'
+    +'<button type="button" class="btn" id="geserBtn">Geser foto Slide 1 ke Slide 2</button>'
     +'<button type="button" class="btn" id="expHtmlBtn">Unduh HTML final</button>'
     +'<button type="button" class="btn danger" id="resetBtn">Reset database editor</button>'
     +'<button type="button" class="btn" id="logoutBtn">Keluar</button>'
@@ -1951,6 +2014,24 @@ function pengelola(){
   document.getElementById("syncDbBtn").addEventListener("click",tarikDariKoleksiProfil);
   document.getElementById("impBtn").addEventListener("click",function(){pilihJson(impor);});
   document.getElementById("bulkBtn").addEventListener("click",function(){pilihFile(true,bulkSiswa);});
+  (function(){
+    var btn = document.getElementById("geserBtn"), siap = false, timer = null;
+    var label = "Geser foto Slide 1 ke Slide 2";
+    function reset(){ siap = false; btn.textContent = label; if(timer){ clearTimeout(timer); timer = null; } }
+    btn.addEventListener("click", function(){
+      var r = rencanaGeserSlide();
+      if(!r.pindah.length){ reset(); geserFotoSlide1(); return; }
+      if(!siap){
+        siap = true;
+        btn.textContent = "Klik lagi untuk geser " + r.pindah.length + " foto";
+        setStat("Foto Slide 1 akan pindah ke Slide 2." + (r.lewati.length ? " " + r.lewati.length + " murid dilewati karena Slide 2 dan 3 sudah terisi." : ""));
+        timer = setTimeout(function(){ reset(); setStat(""); }, 7000);
+        return;
+      }
+      reset();
+      geserFotoSlide1();
+    });
+  })();
   document.getElementById("expHtmlBtn").addEventListener("click",eksporHtmlMandiri);
   document.getElementById("resetBtn").addEventListener("click",function(){
     if(!confirm("Hapus seluruh data editor di Cloud Firestore dan kembalikan ke contoh?"))return;
